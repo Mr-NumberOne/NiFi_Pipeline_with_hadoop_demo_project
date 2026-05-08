@@ -1,0 +1,9 @@
+{
+    "id": "e4d1b2a3-f5c6-4d7e-8a9b-0c1d2e3f4a5b",
+    "transaction_timestamp": "2024-05-05 10:00:00",
+    "sender": "User_4521",
+    "receiver": "User_8892",
+    "amount": 1250.50,
+    "currency": "USD",
+    "status": "SUCCESS"
+}

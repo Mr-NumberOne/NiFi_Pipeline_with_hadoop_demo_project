@@ -1,0 +1,95 @@
+version: '3.8'
+
+services:
+  nifi:
+    image: apache/nifi:latest
+    container_name: nifi_processor
+    ports:
+      - "9443:8443" # NiFi Web UI (HTTPS)
+    environment:
+      - SINGLE_USER_CREDENTIALS_USERNAME=admin
+      - SINGLE_USER_CREDENTIALS_PASSWORD=amaama_password123
+      - NIFI_WEB_PROXY_HOST=localhost:9443
+    volumes:
+      - ./shared_data:/opt/nifi/nifi-current/shared_data
+      - ./nifi/drivers:/opt/nifi/nifi-current/drivers
+      - ./nifi/extensions:/opt/nifi/nifi-current/nar_extensions
+      - ./nifi/conf/hadoop:/opt/nifi/nifi-current/conf/hadoop
+    networks:
+      - nifi_network
+    depends_on:
+      - postgres
+      - namenode
+
+  # --- Database Service ---
+  postgres:
+    image: postgres:13
+    container_name: postgres_db
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "6432:5432"
+    networks:
+      - nifi_network
+
+  # --- Hadoop Cluster ---
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    restart: always
+    environment:
+      - CLUSTER_NAME=${CLUSTER_NAME}
+    env_file:
+      - ./hadoop.env
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    volumes:
+      - hadoop_namenode:/hadoop/dfs/name
+    networks:
+      - nifi_network
+
+  datanode1:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode1
+    restart: always
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870
+    env_file:
+      - ./hadoop.env
+    volumes:
+      - hadoop_datanode1:/hadoop/dfs/data
+    networks:
+      - nifi_network
+    depends_on:
+      - namenode
+
+  datanode2:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode2
+    restart: always
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870
+    env_file:
+      - ./hadoop.env
+    volumes:
+      - hadoop_datanode2:/hadoop/dfs/data
+    networks:
+      - nifi_network
+    depends_on:
+      - namenode
+
+networks:
+  nifi_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  hadoop_namenode:
+  hadoop_datanode1:
+  hadoop_datanode2:

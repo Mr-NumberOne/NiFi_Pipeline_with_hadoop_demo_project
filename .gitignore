@@ -1,0 +1,24 @@
+# Environment Variables (Security)
+.env
+hadoop.env
+
+# Python Caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Data Folders (Do not commit generated data!)
+shared_data/input/*
+!shared_data/input/.gitkeep
+shared_data/processed/*
+!shared_data/processed/.gitkeep
+
+# NiFi Downloads (Large binaries)
+nifi/extensions/*.nar
+nifi/drivers/*.jar
+
+# IDEs and System files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
