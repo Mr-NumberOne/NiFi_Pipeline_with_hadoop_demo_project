@@ -29,14 +29,26 @@ graph TD
 ---
 
 ## 2. NiFi Processor Flow Logic
-This is the internal logic you should build inside the NiFi canvas.
+This represents the internal logic you should build inside the NiFi canvas to meet all assignment criteria.
 
+### Primary Flow (File Ingestion to HDFS & Postgres)
 ```mermaid
 graph LR
-    A[GetFile] -->|Success| B[EvaluateJsonPath]
-    B -->|Matched| C[PutSQL]
-    C -->|Success| D[PutHDFS]
-    D -->|Success| E[PutFile]
+    A[ListFile] -->|Success| B[FetchFile]
+    B -->|Success| C[EvaluateJsonPath]
+    C -->|Matched| D[RouteOnAttribute]
+    D -->|Clean_Data| E[UpdateAttribute]
+    E -->|Success| F[PutSQL]
+    F -->|Success| G[PutHDFS]
+```
+
+**Visual Workflow Implementation:**
+![NiFi Workflow Handling Messy Data](nifi%20workflow%20messy%20data.png)
+
+### Secondary Flow (Incremental Database Extraction)
+```mermaid
+graph LR
+    G[QueryDatabaseTable] -->|Success| H[PutFile]
 ```
 
 ---

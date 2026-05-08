@@ -88,6 +88,9 @@ You should see it generating `.json` files in the `shared_data/input` folder.
 
 1. Access NiFi at `https://localhost:9443`.
 2. Follow the exhaustive configuration guide found in **`docs/nifi_workflow_configuration.md`**.
+   * You will build **two** separate flows:
+     * **Primary**: `ListFile` -> `FetchFile` -> `EvaluateJsonPath` -> `RouteOnAttribute` -> `UpdateAttribute` (data cleaning) -> `PutSQL` -> `PutHDFS`
+     * **Secondary**: `QueryDatabaseTable` -> `PutFile` (incremental extraction to satisfy requirement 7).
 
 ---
 

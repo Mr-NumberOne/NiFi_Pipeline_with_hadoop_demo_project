@@ -1,6 +1,6 @@
 # Comprehensive NiFi Workflow Configuration Guide
 
-This guide provides an in-depth, step-by-step walkthrough for configuring each Apache NiFi component in your financial transaction pipeline. Every single property includes the data engineering reasoning (the "Why") behind it.
+This guide provides an in-depth, step-by-step walkthrough for configuring each Apache NiFi component in your financial transaction pipeline to meet all academic and structural requirements.
 
 ---
 
@@ -8,174 +8,163 @@ This guide provides an in-depth, step-by-step walkthrough for configuring each A
 
 Before adding processors, NiFi needs a centralized way to connect to PostgreSQL. We use a **Controller Service** for this.
 
-**Why use a Controller Service instead of putting database details directly in the processor?** 
-Opening a new database connection takes time. Instead of NiFi opening and closing a connection for every single transaction file, the "pool" keeps a handful of connections open all the time. It makes the pipeline incredibly fast.
-
 ### Configuration Properties:
 - **Database Connection URL**: `jdbc:postgresql://postgres:5432/nifi_db`
-  * **Why?** This tells the driver how to find the database. `postgres` is the container name inside the Docker network. Even though we mapped the external port to `6432` for local tools, inside the internal Docker network, Postgres still listens on its default port `5432`.
+  * **Why?** This tells the driver how to find the database. `postgres` is the container name inside the Docker network.
 - **Database Driver Class Name**: `org.postgresql.Driver`
-  * **Why?** This specifies which Java class inside the downloaded JAR file should be executed to handle the connection logic.
+  * **Why?** Specifies which Java class inside the downloaded JAR file should be executed to handle the connection logic.
 - **Database Driver Location(s)**: `/opt/nifi/nifi-current/drivers/postgresql-42.7.11.jar`
-  * **Why?** NiFi doesn't come with PostgreSQL drivers built-in due to licensing. This points NiFi to the exact file we downloaded and mounted into the container.
+  * **Why?** NiFi doesn't come with PostgreSQL drivers built-in. This points to the exact file we mounted into the container.
 - **Database User**: `postgres`
-  * **Why?** Matches the `POSTGRES_USER` environment variable in `docker-compose.yml`.
 - **Password**: `root`
-  * **Why?** Matches the `POSTGRES_PASSWORD` environment variable.
 
 ---
 
-## 📥 2. Ingestion: `GetFile` Processor
+## 📥 2. Primary Flow: Ingestion (ListFile -> FetchFile)
 
-This processor watches your local directory and pulls new files into the NiFi flow.
+Per the assignment requirements, we use the `ListFile` -> `FetchFile` pattern instead of a simple `GetFile`.
 
-### Configuration Details:
-
-**Tab 1: Scheduling**
-- **Scheduling Strategy**: `Timer driven`
-  * **Why?** We want the processor to execute repeatedly on a fixed schedule.
-- **Run Schedule**: `1 sec` 
-  * **Why?** Financial transactions need low latency. Checking every second ensures near real-time ingestion without overloading the CPU.
-
-**Tab 2: Properties**
+### 2a. `ListFile`
+This processor scans the directory and creates an empty "pointer" (FlowFile) for every file it finds.
+- **Scheduling**: Timer driven, `1 sec`
+  * **Why?** Financial transactions need low latency. Checking every second ensures near real-time ingestion.
 - **Input Directory**: `/opt/nifi/nifi-current/shared_data/input`
-  * **Why?** This is the internal container path that maps to your local `shared_data/input` folder where the Python script is writing files.
-- **File Filter**: `.*\.json` 
-  * **Why?** Your local OS might create hidden files (like `.DS_Store`), or the generator might create a temporary file while writing. This Regular Expression ensures NiFi only grabs valid JSON files.
-- **Keep Source File**: `false` 
-  * **Why?** If true, NiFi would read `txn1.json`, process it, and leave it. A second later, it would read the exact same file again, resulting in infinite duplicates. Setting it to `false` means NiFi deletes the file after reading it, acting as a queue.
-- **Polling Interval**: `0 sec`
-  * **Why?** We rely on the "Run Schedule" (1 sec) to pace the processor. We don't want an artificial delay once the processor is triggered.
+  * **Why?** This is the internal Docker path that maps to your local machine's `shared_data/input` folder where the Python generator saves files.
+- **File Filter**: `.*\.json`
+  * **Why?** Regular Expression ensures NiFi only grabs valid JSON files and ignores OS system files.
 - **Ignore Hidden Files**: `true`
-  * **Why?** Prevents NiFi from crashing if it tries to ingest OS-level hidden system files.
-- **Minimum File Age**: `0 sec`
-  * **Why?** We want the file the moment it's created. We assume the Python script writes it instantly.
+  * **Why?** Prevents NiFi from crashing or processing invisible system files (like `.DS_Store`).
+
+### 2b. `FetchFile`
+Takes the pointers from `ListFile` and actually grabs the content of the file from the disk.
+- **File to Fetch**: `${absolute.path}/${filename}` (Default)
+  * **Why?** Uses the metadata (attributes) generated by `ListFile` to locate the exact path and name of the file on disk.
+- **Completion Strategy**: `Delete File` 
+  * **Why?** Setting this to delete removes the file from the source after reading, acting as a queue and preventing the same file from being re-processed.
+- **Move Conflict Strategy**: `Rename`
+  * **Why?** If NiFi tries to move a file to a destination where a file with the same name exists, renaming it prevents data loss.
 
 ---
 
-## 🔍 3. Parsing: `EvaluateJsonPath` Processor
+## 🔍 3. Data Parsing: `EvaluateJsonPath`
 
-This processor reads the content of the JSON file and extracts specific fields into NiFi's memory.
-
-### Configuration Details:
-
-**Tab 1: Settings**
-- **Automatically Terminate Relationships**: Check `failure` and `unmatched`.
-  * **Why?** If a JSON file is broken (`failure`) or doesn't have the fields we expect (`unmatched`), we drop it to prevent pipeline crashes. In a real production system, you'd route these to an error-handling folder.
+Extracts specific fields into NiFi's memory.
 
 **Tab 2: Properties**
 - **Destination**: `flowfile-attribute` 
-  * **Why?** Every piece of data in NiFi has two parts: **Content** (the payload) and **Attributes** (hidden variables). If we extracted to *content*, we would overwrite the JSON, ruining the file before we send it to Hadoop. By extracting to *attributes*, we keep the JSON intact but attach variables (like `txn.amount`) that the SQL processor can use.
+  * **Why?** If we extracted to *content*, we would overwrite the JSON. By extracting to *attributes*, we keep the JSON intact but attach variables that the SQL processor can use.
 - **Return Type**: `auto-detect`
   * **Why?** Allows NiFi to decide if the extracted value is a String, Number, or Boolean based on the JSON structure.
 
 **Custom Dynamic Properties (Click `+` to add):**
 - **`txn.id` -> `$.id`**
-  * **Why?** Extracts the `id` field from the root (`$`) of the JSON and saves it as a variable named `txn.id`.
+  * **Why?** Extracts the unique transaction UUID from the JSON root. We prefix it with `txn.` to avoid confusion with internal NiFi system attributes.
 - **`txn.timestamp` -> `$.transaction_timestamp`**
-  * **Why?** Same logic; grabs the timestamp.
+  * **Why?** Captures the exact moment the transaction occurred; vital for chronological sorting and incremental database loading.
 - **`txn.sender` -> `$.sender`**
-  * **Why?** Same logic; grabs the sender.
+  * **Why?** Identifies the originator of the funds for fraud detection and relational mapping.
 - **`txn.receiver` -> `$.receiver`**
-  * **Why?** Same logic; grabs the receiver.
+  * **Why?** Identifies the destination account.
 - **`txn.amount` -> `$.amount`**
-  * **Why?** Same logic; grabs the decimal amount.
+  * **Why?** The core numeric value of the transaction.
 - **`txn.currency` -> `$.currency`**
-  * **Why?** Same logic; grabs the currency type.
+  * **Why?** Defines the currency unit (USD, EUR, etc.), which we will later clean/standardize using NiFi Expression Language.
 - **`txn.status` -> `$.status`**
-  * **Why?** Same logic; grabs the transaction status.
+  * **Why?** Captures whether the transaction was a SUCCESS, FAILURE, or PENDING at the time of generation.
 
 ---
 
-## 💾 4. Database Storage: `PutSQL` Processor
+## 🧹 4. Transformation & Cleaning: `RouteOnAttribute`
 
-This processor takes the extracted attributes and executes an `INSERT` statement against PostgreSQL.
+Our Python generator creates "messy" data (missing amounts, missing senders). We must filter these out before they crash our database.
 
-### Configuration Details:
-
-**Tab 1: Settings**
-- **Automatically Terminate Relationships**: Check `failure` and `retry`.
-  * **Why?** If the database is completely down (`retry`) or the SQL is invalid (`failure`), we drop the file for this assignment's simplicity rather than clogging up the queue indefinitely.
+![NiFi Workflow Handling Messy Data](nifi%20workflow%20messy%20data.png)
 
 **Tab 2: Properties**
+- **Routing Strategy**: `Route to Property name`
+  * **Why?** Tells NiFi to evaluate our custom rules and route the flowfile to a relationship matching the rule's name (in our case, `clean_data`).
+
+**Custom Dynamic Properties (Click `+` to add):**
+- **`clean_data` -> `${txn.amount:isEmpty():not():and(${txn.sender:isEmpty():not()})}`**
+  * **Why?** This checks if `amount` is NOT empty AND `sender` is NOT empty. If both exist, it routes to `clean_data`. The broken ones go to `unmatched` (which we Auto-Terminate).
+
+## 🏷️ 5. Data Standardization: `UpdateAttribute`
+
+The generator produces messy, lowercase currency data with trailing/leading spaces (e.g., `   usd   `). We need to clean this before inserting it into the database.
+
+**Tab 2: Properties**
+**Custom Dynamic Properties (Click `+` to add):**
+- **`txn.currency` -> `${txn.currency:trim():toUpper()}`**
+  * **Why?** This overwrites the existing `txn.currency` attribute. `trim()` removes the extra spaces, and `toUpper()` converts it to standard uppercase format (e.g., `USD`).
+
+---
+
+## 💾 6. Database Storage: `PutSQL`
+
+Takes the cleaned attributes and `INSERT`s them into PostgreSQL.
+
 - **JDBC Connection Pool**: Select the `DBCPConnectionPool` you created in Step 1.
-  * **Why?** Tells the processor to use the optimized, pre-opened connections we established earlier.
+  * **Why?** Tells the processor to use the optimized, pre-opened database connections we established globally.
 - **SQL Statement**: 
   ```sql
   INSERT INTO transactions (id, transaction_timestamp, sender, receiver, amount, currency, status) 
   VALUES ('${txn.id}', '${txn.timestamp}', '${txn.sender}', '${txn.receiver}', ${txn.amount}, '${txn.currency}', '${txn.status}')
+  ON CONFLICT (id) DO NOTHING
   ```
-  * **Why?** This is NiFi Expression Language. For every single file that passes through, NiFi dynamically swaps `${txn.id}` with the actual variable we extracted in `EvaluateJsonPath`. Notice that `amount` doesn't have quotes around it because it's a decimal, while the strings do.
+  * **Why?** This is NiFi Expression Language. We dynamically swap `${txn.id}` with variables. The `ON CONFLICT (id) DO NOTHING` command tells PostgreSQL to gracefully ignore any duplicate transactions (handling the deduplication requirement) instead of crashing.
 - **Support Fragmented Transactions**: `false`
-  * **Why?** We are processing individual FlowFiles. We don't have SQL statements split across multiple pieces.
-- **Transaction Timeout**: `30 sec`
-  * **Why?** If the database hangs, NiFi will give up after 30 seconds rather than freezing the entire pipeline forever.
+  * **Why?** We are processing individual transactions. We don't have SQL statements split across multiple pieces.
 - **Batch Size**: `100`
-  * **Why?** It groups 100 inserts together and sends them to Postgres in a single network trip. This is drastically faster and uses less CPU than doing 100 individual round-trips.
+  * **Why?** Groups inserts together in a single network trip, which is drastically faster than individual round-trips.
 
 ---
 
-## 🐘 5. Data Lake Archival: `PutHDFS` Processor
+## 🐘 7. Data Lake Archival: `PutHDFS`
 
-This processor takes the original raw JSON file (its Content) and saves a copy into the Hadoop cluster.
+Archives the raw JSON files into the Hadoop cluster.
 
-### Configuration Details:
-
-**Tab 1: Settings**
-- **Automatically Terminate Relationships**: Check `failure`. Only check `success` if you are NOT using Step 7.
-  * **Why?** If you are using Step 7 (`PutFile`), the `success` data needs to flow to the next processor. If this is the final step, you terminate it to prevent data from getting stuck.
-
-**Tab 2: Properties**
 - **Hadoop Configuration Resources**: `/opt/nifi/nifi-current/conf/hadoop/core-site.xml,/opt/nifi/nifi-current/conf/hadoop/hdfs-site.xml`
-  * **Why?** NiFi needs the "map" to know how to talk to Hadoop. These XML files define the NameNode location and Hadoop settings.
+  * **Why?** NiFi needs the "map" to know how to talk to Hadoop. These XML files define the NameNode location and cluster settings.
 - **Directory**: `/data/transactions/${now():format('yyyy/MM/dd')}`
-  * **Why?** This is a Big Data best practice called **Partitioning**. If you dump 10 million transactions into a single `/data/` folder, Hadoop becomes extremely slow. By using NiFi's `${now()}` function to dynamically create folders based on the current date, analysts can query specific days instantly.
+  * **Why?** Partitioning by date is a Big Data best practice. It prevents thousands of files from clogging one folder and makes date-based queries faster.
 - **Conflict Resolution Strategy**: `replace` 
-  * **Why?** If for some reason a file with the exact same name already exists in Hadoop, we overwrite it rather than crashing the processor.
-- **Block Size**: Leave empty
-  * **Why?** Leaving it empty tells NiFi to inherit the default block size defined in your `hdfs-site.xml` (usually 128MB).
+  * **Why?** If a file with the exact same name already exists in Hadoop, we overwrite it rather than crashing the processor.
 - **Replication Strategy**: `2` 
-  * **Why?** Hadoop normally replicates data 3 times across different servers for safety. Since we only configured 2 Datanodes in Docker (to save your laptop's memory), we must explicitly tell Hadoop to only expect 2 copies, otherwise it will throw an under-replicated warning.
+  * **Why?** Since we only have 2 Datanodes in our Docker cluster, we must tell Hadoop to only expect 2 copies.
 
 ---
 
+## 🔄 8. Secondary Flow: Incremental Extraction (Database -> Local)
 
+To satisfy the requirement of an "additional ingestion method" using database incremental extraction, we build a completely separate, disconnected mini-flow.
 
----
+### 7a. `QueryDatabaseTable`
+Pulls new rows from Postgres incrementally based on a timestamp.
+- **Database Connection Pooling Service**: `DBCPConnectionPool`
+  * **Why?** Reuses the same PostgreSQL connection pool created in Step 1.
+- **Database Type**: `PostgreSQL`
+  * **Why?** Informs NiFi which SQL dialect to use when generating queries.
+- **Table Name**: `transactions`
+  * **Why?** The specific table we are pulling data from.
+- **Maximum-value Columns**: `transaction_timestamp` 
+  * **Why?** This is how NiFi performs incremental extraction. It remembers the latest timestamp it processed and only pulls records newer than that on the next run.
+- **Output Format**: `JSON`
+  * **Why?** Converts the relational rows returned by the database back into an easy-to-read JSON array format.
 
-## 📁 7. Local Archival: `PutFile` Processor (Optional)
-
-This processor takes the file after it has been stored in Hadoop and saves a copy to your local `processed` folder.
-
-### Configuration Details:
-
-**Tab 1: Settings**
-- **Automatically Terminate Relationships**: Check `success` and `failure`.
-  * **Why?** This is the absolute end of the pipeline.
-
-**Tab 2: Properties**
+### 7b. `PutFile`
+Saves the extracted rows to your local machine as an archive.
 - **Directory**: `/opt/nifi/nifi-current/shared_data/processed`
-  * **Why?** This maps to your local `shared_data/processed` folder.
-- **Conflict Resolution Strategy**: `replace`
-  * **Why?** Overwrites the file if a duplicate somehow ends up here.
+  * **Why?** Maps to your local `shared_data/processed` folder, allowing you to easily view the incrementally extracted data on your own computer.
 
 ---
 
-## 🔗 8. Connecting the Flow (Relationships)
+## 🔗 9. Connecting the Primary Flow (Relationships)
 
-To link processors, hover over one, click the arrow icon that appears, and drag it to the next processor.
+1. **ListFile** to **FetchFile** -> `success`
+2. **FetchFile** to **EvaluateJsonPath** -> `success`
+3. **EvaluateJsonPath** to **RouteOnAttribute** -> `matched`
+4. **RouteOnAttribute** to **UpdateAttribute** -> `clean_data`
+5. **UpdateAttribute** to **PutSQL** -> `success`
+6. **PutSQL** to **PutHDFS** -> `success`
 
-1. **GetFile** to **EvaluateJsonPath**
-   - Check the `success` relationship.
-   - *Why?* We only want to parse files that were successfully ingested.
-2. **EvaluateJsonPath** to **PutSQL**
-   - Check the `matched` relationship.
-   - *Why?* We only want to insert files into the database if the JSON paths (`$.id`, etc.) were successfully found and extracted.
-3. **PutSQL** to **PutHDFS**
-   - Check the `success` relationship.
-   - *Why?* We only archive the file to Hadoop if it successfully made it into the PostgreSQL database.
-4. **PutHDFS** to **PutFile** *(If using Step 7)*
-   - Check the `success` relationship.
-   - *Why?* We only save a local processed copy if the Hadoop archival was successful.
-
-*(If you are NOT using Step 7, make sure to check the `success` relationship in the Settings tab of PutHDFS to Auto-Terminate it).*
+*(Remember to Auto-Terminate all other relationships like `failure` or `unmatched` in the Settings tab of each processor).*
