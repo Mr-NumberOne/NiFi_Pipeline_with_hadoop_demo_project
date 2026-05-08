@@ -1,6 +1,7 @@
 # System Architecture & Pipeline Flow
 
 ## 1. High-Level Infrastructure
+
 This diagram shows how the local generator interacts with the Dockerized services.
 
 ```mermaid
@@ -27,8 +28,13 @@ graph TD
 ```
 
 ---
+**Visual Workflow Implementation:**
+![NiFi Workflow Handling Messy Data](nifi%20workflow%20clean%20data.png)
+
+---
 
 ## 2. NiFi Processor Flow Logic
+
 This is the internal logic you should build inside the NiFi canvas.
 
 ```mermaid
@@ -42,6 +48,7 @@ graph LR
 ---
 
 ## 3. Component Details
+
 | Component | Responsibility |
 | :--- | :--- |
 | **Generator** | Simulates real-time financial traffic; ensures specific naming conventions. |
